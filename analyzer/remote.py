@@ -48,7 +48,7 @@ RESTART_AFTER_S = 60
 CHECK_EVERY_S = 10
 
 HELP = ["Polecenia: status · start/stop/restart watch · start/stop/restart sniper · start all · stop all · "
-        "log watch · log sniper · wytyczne · oceny · transfer [dni] · aktualizuj · pomoc"]
+        "log watch · log sniper · wytyczne · oceny · transfer [dni | RRRR-MM-DD] · aktualizuj · pomoc"]
 _TRANSFER = ("transfer", "zużycie", "zuzycie", "proxy")
 TRANSFER_DAYS = 4
 CHUNK = 2800                         # notify.build_message tnie wiadomość na 3000 znakach
@@ -81,6 +81,9 @@ def parse(text, pin=""):
     if any(w in _UPDATE for w in words):
         return "update", None
     if any(w in _TRANSFER for w in words):
+        day = next((w for w in words if len(w) == 10 and w[4] == "-" and w[7] == "-"), None)
+        if day:                                              # „transfer 2026-12-12” = co analyzer robił tego dnia
+            return "transfer", day
         days = next((int(w) for w in words if w.isdigit()), TRANSFER_DAYS)
         return "transfer", max(1, min(days, 30))
     if any(w == "log" or w == "logi" for w in words):
@@ -325,7 +328,8 @@ class Controller:
             chunks = split_lines(lines)
             for i, chunk in enumerate(chunks, 1):
                 suffix = f" ({i}/{len(chunks)})" if len(chunks) > 1 else ""
-                await self.send(f"Pilot: transfer {target} dni{suffix}", chunk)
+                what = target if isinstance(target, str) else f"{target} dni"
+                await self.send(f"Pilot: transfer {what}{suffix}", chunk)
             return action
         programs = self._targets(target)
         if not programs:
@@ -436,7 +440,8 @@ def run_transfer(days, timeout=900):
     script = ROOT / "narzedzia" / "transfer.py"
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
     try:
-        done = subprocess.run([sys.executable, str(script), "--dni", str(days)], cwd=str(ROOT), capture_output=True,
+        arg = ["--aktywnosc", days] if isinstance(days, str) else ["--dni", str(days)]
+        done = subprocess.run([sys.executable, str(script), *arg], cwd=str(ROOT), capture_output=True,
                               text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return [f"transfer.py nie zadziałał: {type(exc).__name__}: {exc}"[:300]]

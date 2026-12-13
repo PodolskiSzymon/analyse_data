@@ -115,6 +115,41 @@ def read_sniper_csv(path, since, days):
                     pass
 
 
+LOG_LINE = re.compile(rb"^(\d{4}-\d{2}-\d{2}) (\d{2}):\d{2}:\d{2},\d+ \[(\w+)\] ([\w.]+): (\[[^\]]{1,20}\])?")
+
+
+def activity(path, day, say, top=4):
+    """Co program robił danego dnia: liczba linii logu na godzinę wg „moduł [ZNACZNIK]” (np. crawler [CRAWL],
+    session [AUTH] = odświeżanie sesji przeglądarką) + błędy/ostrzeżenia. Tylko ten dzień (bisekcja po dacie)."""
+    hours = defaultdict(lambda: defaultdict(int))
+    warn = defaultdict(int)
+    size = path.stat().st_size
+    say(f"analyzer.log: aktywność {day}...")
+    with path.open("rb") as f:
+        f.seek(start_offset(f, size, day))
+        for line in f:
+            m = LOG_LINE.match(line)
+            if not m:
+                continue
+            d = m.group(1).decode()
+            if d < day:
+                continue
+            if d > day:
+                break
+            h, level = m.group(2).decode(), m.group(3).decode()
+            key = m.group(4).decode().split(".")[-1] + ((" " + m.group(5).decode()) if m.group(5) else "")
+            hours[h][key] += 1
+            if level in ("WARNING", "ERROR"):
+                warn[h] += 1
+    out = [f"== analyzer.log {day}: linie na godzinę (moduł [znacznik]) =="]
+    for h in sorted(hours):
+        keys = sorted(hours[h].items(), key=lambda kv: -kv[1])[:top]
+        out.append(f"{h}: " + ", ".join(f"{k} {n}" for k, n in keys) + (f" | ostrz./błędy {warn[h]}" if warn[h] else ""))
+    if not hours:
+        out.append("(brak wpisów z tego dnia - program nie działał albo nie pisał do analyzer.log)")
+    return out
+
+
 def mb(b):
     return f"{b / 1024 / 1024:8.1f} MB" if b < 1024 ** 3 else f"{b / 1024 ** 3:8.2f} GB"
 
@@ -136,6 +171,7 @@ def main(argv=None):
     root = Path(__file__).resolve().parent.parent
     ap = argparse.ArgumentParser(description="Transfer proxy dzień po dniu (Sniper + analyzer).")
     ap.add_argument("--dni", type=int, default=5)
+    ap.add_argument("--aktywnosc", metavar="RRRR-MM-DD", help="zamiast transferu: co analyzer robił tego dnia")
     ap.add_argument("--baza", default=os.environ.get("ANALYZER_DB") or _env_file_value(root / "sniper" / ".env",
                                                                                         "ANALYZER_DB")
                     or str(root / "data" / "analyzer.db"))
@@ -144,6 +180,10 @@ def main(argv=None):
                     or str(Path(sniper_dir or root.parent / "unreachable_sniper") / "sniper" / "logs"))
     args = ap.parse_args(argv)
     say = lambda s: print(s, file=sys.stderr, flush=True)   # postęp osobno od wyniku do wklejenia
+    if args.aktywnosc:
+        log_path = Path(args.baza).parent / "analyzer.log"
+        print("\n".join(activity(log_path, args.aktywnosc, say) if log_path.exists() else [f"brak {log_path}"]))
+        return
     since = (date.today() - timedelta(days=args.dni - 1)).isoformat()
     out = [f"Transfer od {since} (ostatnie {args.dni} dni)"]
     total = 0.0

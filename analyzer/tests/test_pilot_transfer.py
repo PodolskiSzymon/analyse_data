@@ -178,3 +178,18 @@ def test_upgrade_old_pilot(tmp_path):
     NewPilot.code = 1                                                             # nowa kopia padła → stary zostaje
     note = remote.upgrade_old_pilot(Cfg, pid=111, ppid=50, **kw)
     assert "zostaje stary pilot" in note and killed == [50]
+
+
+def test_activity_by_hour(tmp_path, capsys):
+    t = load_transfer()
+    assert parse("transfer 2026-12-12") == ("transfer", "2026-12-12")
+    log = tmp_path / "analyzer.log"
+    log.write_text(
+        "2026-12-11 23:59:00,1 [INFO] analyzer.crawler: [CRAWL] x\n"
+        + "2026-12-12 03:10:00,1 [INFO] sniper.session: [AUTH] Playwright odświeża\n" * 3
+        + "2026-12-12 03:20:00,1 [WARNING] analyzer.details: [DETAILS] błąd\n"
+        + "  Traceback bez daty\n"
+        + "2026-12-13 00:00:00,1 [INFO] analyzer.crawler: [CRAWL] y\n", encoding="utf-8")
+    t.main(["--aktywnosc", "2026-12-12", "--baza", str(tmp_path / "analyzer.db")])
+    out = capsys.readouterr().out
+    assert "03: session [AUTH] 3, details [DETAILS] 1 | ostrz./błędy 1" in out and "CRAWL" not in out
