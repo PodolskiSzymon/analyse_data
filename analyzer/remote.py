@@ -160,6 +160,17 @@ def kill_pid(pid):
             pass
 
 
+def kill_only(pid):
+    """Sam proces, bez potomków (stary pilot - jego programy zostają)."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(int(pid)), "/F"], capture_output=True)
+    else:
+        try:
+            os.kill(int(pid), 15)
+        except OSError:
+            pass
+
+
 def _pid_file(program):
     return program.log_path.with_suffix(".pid")
 
@@ -173,7 +184,8 @@ def spawn(program):
         old = pid_file.read_text().strip()
         if old.isdigit() and pid_alive(int(old)):
             log.warning("[PILOT] %s: zamykam poprzednią kopię (PID %s).", program.name, old)
-            kill_pid(int(old))
+            # Pilot uruchomiony przez ten watch (upgrade_old_pilot) jest jego potomkiem - taskkill /T zabiłby i nas.
+            (kill_only if int(old) == os.getppid() else kill_pid)(int(old))
     out = open(program.log_path, "a", encoding="utf-8", errors="replace")
     out.write(f"\n===== start {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n")
     out.flush()
@@ -494,6 +506,45 @@ def spawn_pilot(cfg, wanted, popen=subprocess.Popen):
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
     return popen([sys.executable, "-m", "analyzer", "remote"], cwd=str(ROOT), stdout=out, stderr=subprocess.STDOUT,
                  stdin=subprocess.DEVNULL, creationflags=flags, env=env, start_new_session=os.name != "nt")
+
+
+def upgrade_old_pilot(cfg, pid=None, ppid=None, spawn_fn=spawn_pilot, alive_fn=pid_alive, kill_fn=kill_only,
+                      sleep=time.sleep, settle_s=8.0):
+    """Jednorazowe przejście ze starego pilota (sprzed 13.12, bez blokady i bez własnego restartu) na nowy - zdalnie,
+    bez dostępu do serwera. Woła to `watch` przy starcie: jeśli uruchomił go pilot (remote/watch.pid = nasz PID, więc
+    rodzic = pilot), a blokady pilota nikt nie trzyma (= rodzic to stary pilot), to:
+      1. bierzemy blokadę sami (nowa kopia pilota poczeka w rezerwie),
+      2. uruchamiamy nową kopię pilota (przekazanie: watch + sniper, jeśli działa),
+      3. gdy nowa kopia żyje po kilku s - kończymy starego pilota (bez /T - programy zostają),
+      4. zwalniamy blokadę → nowa kopia przejmuje i uruchamia programy na nowo (także ten watch).
+    Gdy nowa kopia nie wstała - stary pilot zostaje (nic nie tracimy). Zwraca opis albo None (nic do zrobienia)."""
+    logs = Path(cfg.db_path).parent / "remote"
+    pid = os.getpid() if pid is None else pid
+    ppid = os.getppid() if ppid is None else ppid
+    try:
+        if (logs / "watch.pid").read_text().strip() != str(pid):
+            return None                                   # nie z pilota (watch.bat / ręcznie) albo przez launcher venv
+    except OSError:
+        return None
+    lock = PilotLock(logs / "pilot.lock")
+    if not lock.try_acquire():
+        return None                                       # nowy pilot już działa
+    try:
+        wanted = ["watch"]
+        try:
+            sniper_pid = (logs / "sniper.pid").read_text().strip()
+            if sniper_pid.isdigit() and alive_fn(int(sniper_pid)):
+                wanted.append("sniper")
+        except OSError:
+            pass
+        proc = spawn_fn(cfg, wanted)
+        sleep(settle_s)
+        if proc.poll() is not None:
+            return f"nowa kopia pilota nie wystartowała (kod {proc.poll()}) - zostaje stary pilot"
+        kill_fn(ppid)
+        return f"stary pilot (PID {ppid}) zastąpiony nowym (PID {proc.pid}); programy: {', '.join(wanted)}"
+    finally:
+        lock.file.close()
 
 
 OWN_TITLES = ("Pilot", "Analyzer")

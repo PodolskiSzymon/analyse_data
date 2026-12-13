@@ -141,3 +141,40 @@ def test_transfer_tool_sums_days(tmp_path, capsys):
     assert "RAZEM (Sniper + analyzer.log): 13.0 MB" in out                 # 10 MB Sniper + 3 MB analyzer
     with (data / "analyzer.log").open("rb") as f:
         assert t.start_offset(f, (data / "analyzer.log").stat().st_size, today) > 1 << 20
+
+
+def test_upgrade_old_pilot(tmp_path):
+    """watch uruchomiony przez STAREGO pilota (brak blokady) → nowa kopia pilota, stary zakończony; w innych
+    przypadkach nic."""
+    class Cfg:
+        db_path = str(tmp_path / "analyzer.db")
+
+    logs = tmp_path / "remote"
+    logs.mkdir()
+    (logs / "watch.pid").write_text("111")
+    (logs / "sniper.pid").write_text("222")
+
+    class NewPilot:
+        pid, code = 333, None
+
+        def poll(self):
+            return self.code
+
+    spawned, killed = [], []
+
+    def spawn_fn(cfg, wanted):
+        spawned.append(wanted)
+        return NewPilot()
+
+    kw = dict(spawn_fn=spawn_fn, alive_fn=lambda pid: pid == 222, kill_fn=killed.append, sleep=lambda s: None)
+    assert remote.upgrade_old_pilot(Cfg, pid=999, ppid=50, **kw) is None          # watch nie z pilota
+    note = remote.upgrade_old_pilot(Cfg, pid=111, ppid=50, **kw)
+    assert spawned == [["watch", "sniper"]] and killed == [50] and "zastąpiony" in note
+    held = PilotLock(logs / "pilot.lock")                                         # nowy pilot trzyma blokadę
+    assert held.try_acquire()
+    if sys.platform != "win32":
+        assert remote.upgrade_old_pilot(Cfg, pid=111, ppid=50, **kw) is None and killed == [50]
+    held.file.close()
+    NewPilot.code = 1                                                             # nowa kopia padła → stary zostaje
+    note = remote.upgrade_old_pilot(Cfg, pid=111, ppid=50, **kw)
+    assert "zostaje stary pilot" in note and killed == [50]

@@ -752,6 +752,13 @@ def main(argv=None):
     if args.command == "crawl":
         run_async(cmd_crawl(cfg, args.catalog or list(cfg.catalogs)))
     elif args.command == "watch":
+        try:                                             # 13.12: jednorazowo podmienia starego pilota na nowego
+            from . import remote
+            note = remote.upgrade_old_pilot(cfg)
+            if note:
+                log.info("[PILOT] %s", note)
+        except Exception as exc:
+            log.warning("[PILOT] Podmiana starego pilota nie wyszła: %r", exc)
         run_async(cmd_watch(cfg, args.catalog or list(cfg.catalogs), args.resolve_limit, not args.no_details))
     elif args.command == "classify-ai":
         run_async(cmd_classify_ai(cfg, args.limit, args.retry_failed))
