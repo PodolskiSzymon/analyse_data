@@ -49,11 +49,42 @@ def parse_transfer_line(text):
     return found
 
 
+def _date_at(f, offset):
+    """Data pierwszej linii z datą od pozycji `offset` (po urwanej linii); None = brak do końca pliku / 200 linii."""
+    f.seek(offset)
+    if offset:
+        f.readline()
+    for _ in range(200):
+        line = f.readline()
+        if not line:
+            return None
+        m = LOG_DATE.match(line)
+        if m:
+            return m.group(1).decode()
+    return None
+
+
+def start_offset(f, size, since):
+    """Log jest chronologiczny → bisekcja po bajtach: pozycja, od której są wpisy z `since` (bez czytania całego
+    wielogigabajtowego pliku na 4 GB RAM / starym dysku)."""
+    lo, hi = 0, size
+    while hi - lo > 1 << 20:
+        mid = (lo + hi) // 2
+        d = _date_at(f, mid)
+        if d is None or d >= since:
+            hi = mid
+        else:
+            lo = mid
+    return lo
+
+
 def read_analyzer_log(path, since, days, say):
     size = path.stat().st_size
     say(f"analyzer.log ({size / 1024 / 1024:.0f} MB) - czytam linie [TRANSFER]...")
-    done = 0
     with path.open("rb") as f:
+        start = start_offset(f, size, since)
+        f.seek(start)
+        done = start
         for i, line in enumerate(f):
             done += len(line)
             if i % 2_000_000 == 0 and i:
@@ -108,8 +139,9 @@ def main(argv=None):
     ap.add_argument("--baza", default=os.environ.get("ANALYZER_DB") or _env_file_value(root / "sniper" / ".env",
                                                                                         "ANALYZER_DB")
                     or str(root / "data" / "analyzer.db"))
+    sniper_dir = os.environ.get("SNIPER_DIR") or _env_file_value(root / "sniper" / ".env", "SNIPER_DIR")
     ap.add_argument("--sniper-logi", default=os.environ.get("SNIPER_LOG_DIR")
-                    or str(root.parent / "unreachable_sniper" / "sniper" / "logs"))
+                    or str(Path(sniper_dir or root.parent / "unreachable_sniper") / "sniper" / "logs"))
     args = ap.parse_args(argv)
     say = lambda s: print(s, file=sys.stderr, flush=True)   # postęp osobno od wyniku do wklejenia
     since = (date.today() - timedelta(days=args.dni - 1)).isoformat()

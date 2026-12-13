@@ -268,6 +268,8 @@ nie okazja, inaczej ≤ 7), PL +1 → `evaluations.jsonl/.csv` (`stage` 1/2 / 2/
 
 ## 6. Czekamy od użytkownika (sprawdź, co przyszło; nie ponaglaj)
 
+* **13.12 – transfer Evomi**: ~20 GB zjedzone w ~2 doby (7,3 GB 11.12, 10,7 GB 12.12), potem 402 Payment Required. Czekamy na wynik `transfer` z pilota (albo `python narzedzia\transfer.py --dni 4`) – który program / rodzaj ruchu (podejrzenie: wizyty przeglądarki ~9 MB przy odświeżaniu sesji, szybkie skanowanie co 3 s). Pilot sprzed 13.12 trzeba raz zrestartować, żeby znał `transfer` i sam się restartował po `aktualizuj`.
+
 0000000000000. (20.11) **Specyfikacja laptopów + PC + baza modeli.** (1) Kopia 07.11: 76% laptopów bez klucza do median
    (17,6 tys. bez procesora w tekście, 5,5 tys. MacBooków z Intelem, ~6 tys. „i5” bez generacji, 0,9 tys. Celeron /
    Pentium / Snapdragon). Reguły w obu repo (SPEC_PARITY, extract v6 → ponowna ekstrakcja przy `auto`): „i5 11 gen” →

@@ -1775,13 +1775,13 @@ def test_remote_git_update_real_repo(tmp_path, monkeypatch):
     monkeypatch.setenv("SNIPER_DIR", str(tmp_path / "sniper"))
     answers = {remote.ROOT: (True, True, "analyse_data: zaktualizowane"),
                tmp_path / "sniper": (True, False, "sniper: bez zmian")}
-    lines, changed = asyncio.run(remote.update_repos(None, git_fn=lambda f: answers[f], auto_fn=autos.append))
-    assert changed and autos == [None] and any("auto --force" in line for line in lines)
+    lines, changed, own = asyncio.run(remote.update_repos(None, git_fn=lambda f: answers[f], auto_fn=autos.append))
+    assert changed and own and autos == [None] and any("auto --force" in line for line in lines)
     answers[remote.ROOT] = (True, False, "analyse_data: bez zmian")
     answers[tmp_path / "sniper"] = (True, True, "sniper: zaktualizowane")
     autos.clear()
-    lines, changed = asyncio.run(remote.update_repos(None, git_fn=lambda f: answers[f], auto_fn=autos.append))
-    assert changed and autos == []                                             # tylko Sniper - bez automatu
+    lines, changed, own = asyncio.run(remote.update_repos(None, git_fn=lambda f: answers[f], auto_fn=autos.append))
+    assert changed and not own and autos == []                                             # tylko Sniper - bez automatu
 
 
 def test_desktop_catalog_and_full_spec():

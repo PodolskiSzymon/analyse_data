@@ -6,12 +6,16 @@ wiadomościami ntfy - bez otwierania portów i bez pulpitu zdalnego.
     token `SNIPER_NTFY_TOKEN`); w aplikacji ntfy na telefonie subskrybujesz ten temat i wysyłasz do niego wiadomość,
   * polecenia (wielkość liter i kolejność słów dowolna; z `ANALYZER_CONTROL_PIN` - PIN na początku, np. „1234 status”):
       status · start watch · stop watch · restart watch · start sniper · stop sniper · restart sniper ·
-      start all · stop all · log watch · log sniper · wytyczne · oceny · aktualizuj · pomoc
+      start all · stop all · log watch · log sniper · wytyczne · oceny · transfer [dni] · aktualizuj · pomoc
       (także po polsku: „włącz/wyłącz/uruchom/zatrzymaj”),
+  * `transfer [dni]` (2026-12-13, saldo Evomi zjedzone w 2 doby): `narzedzia/transfer.py` - transfer proxy dzień po
+    dniu (Sniper per proxy, analyzer; katalog / szczegóły / przeglądarka), wynik w ntfy (dłuższy w kilku wiadomościach),
   * `aktualizuj` (2026-11-16, użytkownik w podróży, a serwer bez pulpitu zdalnego): `git pull --ff-only` w tym repo
     i w `SNIPER_DIR`; gdy coś przyszło - restart działających programów (nowy kod) i automat analizatora
-    `auto --force` w tle (nowy comparables.db dla Snipera, log `<folder bazy>/remote/auto.log`). Sam pilot przejdzie
-    na nowy kod przy swoim następnym starcie (np. restart Windows) - nie wyłącza się sam, żeby nie stracić pilota,
+    `auto --force` w tle (nowy comparables.db dla Snipera, log `<folder bazy>/remote/auto.log`). Od 2026-12-13: gdy
+    przyszedł nowy kod TEGO repo, pilot uruchamia swoją nową kopię (w tle, bez okna) i kończy działanie; nowa kopia
+    startuje programy, które działały (plik `remote/pilot_start.txt`). Jedna kopia naraz: blokada `remote/pilot.lock`
+    - druga (np. z pętli `remote.bat`) czeka w rezerwie i przejmie pilota, gdy pierwsza się wyłączy,
   * odpowiedzi pilota (i „program się wyłączył”) idą do TEGO SAMEGO tematu, w którym piszesz polecenia (jak czat);
     pilot pomija własne wiadomości (`is_own`). Alarm „brak sprzedaży” i automat analizatora idą na
     `ANALYZER_NTFY_TOPIC` (bez niego na `SNIPER_NTFY_TOPIC` - temat okazji Snipera),
@@ -44,7 +48,10 @@ RESTART_AFTER_S = 60
 CHECK_EVERY_S = 10
 
 HELP = ["Polecenia: status · start/stop/restart watch · start/stop/restart sniper · start all · stop all · "
-        "log watch · log sniper · wytyczne · oceny · aktualizuj · pomoc"]
+        "log watch · log sniper · wytyczne · oceny · transfer [dni] · aktualizuj · pomoc"]
+_TRANSFER = ("transfer", "zużycie", "zuzycie", "proxy")
+TRANSFER_DAYS = 4
+CHUNK = 2800                         # notify.build_message tnie wiadomość na 3000 znakach
 _UPDATE = ("aktualizuj", "zaktualizuj", "update", "pull", "aktualizacja")
 _START = ("start", "włącz", "wlacz", "uruchom", "on")
 _STOP = ("stop", "wyłącz", "wylacz", "zatrzymaj", "off")
@@ -73,6 +80,9 @@ def parse(text, pin=""):
         return "help", None
     if any(w in _UPDATE for w in words):
         return "update", None
+    if any(w in _TRANSFER for w in words):
+        days = next((int(w) for w in words if w.isdigit()), TRANSFER_DAYS)
+        return "transfer", max(1, min(days, 30))
     if any(w == "log" or w == "logi" for w in words):
         return ("log", target) if target in ("watch", "sniper") else (None, "log czego? watch albo sniper")
     for action, keys in (("restart", _RESTART), ("start", _START), ("stop", _STOP)):
@@ -208,8 +218,10 @@ class Controller:
     """Stan programów + wykonywanie poleceń. spawn / kill / send / clock - do testów."""
 
     def __init__(self, programs, send, spawn_fn=spawn, kill_fn=kill, clock=time.monotonic, guides_fn=None,
-                 report_fn=None, update_fn=None):
+                 report_fn=None, update_fn=None, transfer_fn=None, restart_fn=None):
         self.programs = programs
+        self.transfer_fn = transfer_fn
+        self.restart_fn = restart_fn          # (nazwy programów do uruchomienia) → nowa kopia pilota z nowym kodem
         self.send = send
         self.guides_fn = guides_fn
         self.report_fn = report_fn
@@ -269,7 +281,16 @@ class Controller:
             if not self.update_fn:
                 await self.send("Pilot: aktualizacja", ["Aktualizacja niedostępna."], priority=2)
                 return None
-            lines, changed = await self.update_fn()
+            result = await self.update_fn()
+            lines, changed = result[0], result[1]
+            own_code = len(result) > 2 and result[2]          # przyszedł nowy kod pilota (to repo)
+            if own_code and self.restart_fn:
+                wanted = [p.name for p in self.programs.values() if p.running() or p.wanted]
+                lines.append("Pilot uruchamia się ponownie z nowym kodem (ok. 10-40 s)"
+                             + (f"; potem wystartuje z nowym kodem: {', '.join(wanted)}" if wanted else ""))
+                await self.send("Pilot: aktualizacja", lines)
+                self.restart_fn(wanted)
+                return action
             restarted = []
             if changed:
                 for p in self.programs.values():
@@ -283,6 +304,16 @@ class Controller:
             return action
         if action == "status":
             await self.send("Pilot: status", self.status_lines())
+            return action
+        if action == "transfer":
+            if not self.transfer_fn:
+                await self.send("Pilot: transfer", ["Liczenie transferu niedostępne."], priority=2)
+                return None
+            lines = await self.transfer_fn(target)
+            chunks = split_lines(lines)
+            for i, chunk in enumerate(chunks, 1):
+                suffix = f" ({i}/{len(chunks)})" if len(chunks) > 1 else ""
+                await self.send(f"Pilot: transfer {target} dni{suffix}", chunk)
             return action
         programs = self._targets(target)
         if not programs:
@@ -372,9 +403,97 @@ async def update_repos(cfg, git_fn=git_update, auto_fn=spawn_auto):
                          "kilkanaście minut (log: remote/auto.log); Sniper wczyta go sam")
         except Exception as exc:
             lines.append(f"Automat nie ruszył: {exc}")
-    if changed:
-        lines.append("Pilot przejdzie na nowy kod przy swoim następnym starcie.")
-    return lines, changed
+    return lines, changed, analyzer_changed
+
+
+def split_lines(lines, limit=CHUNK):
+    """Linie → paczki po ≤ limit znaków (jedna wiadomość ntfy każda)."""
+    chunks, cur, size = [], [], 0
+    for line in lines or ["(brak wyniku)"]:
+        line = line[:limit]
+        if cur and size + len(line) + 1 > limit:
+            chunks.append(cur)
+            cur, size = [], 0
+        cur.append(line)
+        size += len(line) + 1
+    return chunks + ([cur] if cur else [])
+
+
+def run_transfer(days, timeout=900):
+    """`python narzedzia/transfer.py --dni N` → linie wyniku (stdout); przy błędzie - koniec stderr."""
+    script = ROOT / "narzedzia" / "transfer.py"
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    try:
+        done = subprocess.run([sys.executable, str(script), "--dni", str(days)], cwd=str(ROOT), capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return [f"transfer.py nie zadziałał: {type(exc).__name__}: {exc}"[:300]]
+    lines = [line for line in (done.stdout or "").splitlines() if line.strip()]
+    if done.returncode:
+        lines += [f"BŁĄD (kod {done.returncode}):"] + (done.stderr or "").strip().splitlines()[-6:]
+    return lines
+
+
+class PilotLock:
+    """Jedna działająca kopia pilota na serwerze (blokada pliku; zwalniana przez system także po awarii)."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.file = None
+
+    def try_acquire(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        f = open(self.path, "a+")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close()
+            return False
+        self.file = f
+        return True
+
+    async def acquire(self, every=5.0, on_wait=None):
+        waited = False
+        while not self.try_acquire():
+            if not waited and on_wait:
+                on_wait()
+            waited = True
+            await asyncio.sleep(every)
+        return waited
+
+
+def handoff_path(cfg):
+    return Path(cfg.db_path).parent / "remote" / "pilot_start.txt"
+
+
+def read_handoff(path):
+    """Programy, które działały u poprzedniej kopii pilota (plik jednorazowy)."""
+    try:
+        names = [n.strip() for n in Path(path).read_text(encoding="utf-8").split(",") if n.strip()]
+        Path(path).unlink()
+        return names
+    except OSError:
+        return []
+
+
+def spawn_pilot(cfg, wanted, popen=subprocess.Popen):
+    """Nowa kopia pilota w tle (bez okna), wyjście do remote/pilot.log. Najpierw plik z programami do uruchomienia."""
+    logs = Path(cfg.db_path).parent / "remote"
+    logs.mkdir(parents=True, exist_ok=True)
+    handoff_path(cfg).write_text(",".join(wanted), encoding="utf-8")
+    out = open(logs / "pilot.log", "a", encoding="utf-8", errors="replace")
+    out.write(f"\n===== pilot po aktualizacji {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n")
+    out.flush()
+    flags = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS) if os.name == "nt" else 0
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    return popen([sys.executable, "-m", "analyzer", "remote"], cwd=str(ROOT), stdout=out, stderr=subprocess.STDOUT,
+                 stdin=subprocess.DEVNULL, creationflags=flags, env=env, start_new_session=os.name != "nt")
 
 
 OWN_TITLES = ("Pilot", "Analyzer")
@@ -539,9 +658,24 @@ async def main(cfg):
     async def send_file(path, title):
         return await notify.send_file(path, title, topic_name=topic)
 
+    lock = PilotLock(Path(cfg.db_path).parent / "remote" / "pilot.lock")
+    await lock.acquire(on_wait=lambda: log.info("[PILOT] Inna kopia pilota już działa - czekam w rezerwie "
+                                                "(przejmę, gdy tamta się wyłączy)."))
+    done = asyncio.Event()
+
+    def restart(wanted):
+        spawn_pilot(cfg, wanted)
+        log.info("[PILOT] Nowy kod - uruchomiłem nową kopię pilota, kończę tę (programy: %s).", wanted)
+        done.set()
+
+    async def transfer(days):
+        return await asyncio.to_thread(run_transfer, days)
+
     controller = Controller(default_programs(cfg), reply, guides_fn=lambda: export_guides(cfg, send_file),
-                            report_fn=lambda: export_report(send_file), update_fn=lambda: update_repos(cfg))
-    for name in (x.strip() for x in os.getenv("ANALYZER_CONTROL_AUTOSTART", "").split(",") if x.strip()):
+                            report_fn=lambda: export_report(send_file), update_fn=lambda: update_repos(cfg),
+                            transfer_fn=transfer, restart_fn=restart)
+    autostart = [x.strip() for x in os.getenv("ANALYZER_CONTROL_AUTOSTART", "").split(",") if x.strip()]
+    for name in dict.fromkeys(autostart + read_handoff(handoff_path(cfg))):
         if name in controller.programs:
             controller.start(controller.programs[name])
     await reply("Pilot: uruchomiony", controller.status_lines() + HELP)
@@ -559,9 +693,13 @@ async def main(cfg):
             except Exception:
                 log.exception("[PILOT] Błąd strażnika.")
 
+    tasks = [asyncio.ensure_future(listen(server, topic, token, on_message)), asyncio.ensure_future(guard()),
+             asyncio.ensure_future(done.wait())]
     try:
-        await asyncio.gather(listen(server, topic, token, on_message), guard())
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
+        for task in tasks:
+            task.cancel()
         for program in controller.programs.values():
             if program.running():
                 log.info("[PILOT] Zostawiam %s uruchomiony (PID %s).", program.name, program.proc.pid)
