@@ -121,6 +121,10 @@ async def fetch_details(cfg, session, conn, limit=None, deadline=None, sleep=asy
             await sleep(300)
             continue
         except Exception as exc:
+            if getattr(exc, "wait", None):                 # sniper.session.RefreshThrottled - bezpiecznik wizyt
+                log.info("[DETAILS] %s - czekam %.0f s.", exc, exc.wait)
+                await sleep(exc.wait)
+                continue
             log.warning("[DETAILS] %s: błąd %r", row["id"], exc)
             counts["błąd"] = counts.get("błąd", 0) + 1
             if health is not None:

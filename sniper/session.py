@@ -33,6 +33,14 @@ class SessionExpired(Exception):
     """Vinted odrzucił żądanie (401/403) nawet po odświeżeniu sesji."""
 
 
+class RefreshThrottled(SessionExpired):
+    """Bezpiecznik wizyt przeglądarki wstrzymał odświeżanie - to NIE awaria proxy: odczekaj `wait` s."""
+
+    def __init__(self, message, wait):
+        super().__init__(message)
+        self.wait = max(1.0, float(wait))
+
+
 class RateLimited(Exception):
     """Vinted zwrócił 429."""
 
@@ -233,12 +241,14 @@ class VintedSession:
         (bez transferu)."""
         now = self.clock()
         if self._visits and now - self._visits[-1] < VISIT_GAP_S:
-            raise SessionExpired(f"poprzednia wizyta przeglądarki {now - self._visits[-1]:.0f} s temu - następna "
-                                 f"najwcześniej po {VISIT_GAP_S / 60:.0f} min (ochrona transferu proxy)")
+            raise RefreshThrottled(f"poprzednia wizyta przeglądarki {now - self._visits[-1]:.0f} s temu - następna "
+                                   f"najwcześniej po {VISIT_GAP_S / 60:.0f} min (ochrona transferu proxy)",
+                                   VISIT_GAP_S - (now - self._visits[-1]))
         if len(self._visits) >= MAX_VISITS:
             if now - self._visits[-1] < PAUSE_S:
-                raise SessionExpired(f"{MAX_VISITS} wizyty przeglądarki wykorzystane - przerwa do "
-                                     f"{(PAUSE_S - (now - self._visits[-1])) / 60:.0f} min (ochrona transferu proxy)")
+                raise RefreshThrottled(f"{MAX_VISITS} wizyty przeglądarki wykorzystane - przerwa "
+                                       f"{(PAUSE_S - (now - self._visits[-1])) / 60:.0f} min (ochrona transferu proxy)",
+                                       PAUSE_S - (now - self._visits[-1]))
             self._visits.clear()                               # po godzinnej przerwie nowa pula
         self._visits.append(now)
         log.info("[AUTH] %sWizyta przeglądarki %d/%d.", self._tag() if hasattr(self, "_tag") else "",
@@ -291,9 +301,15 @@ class VintedSession:
         zwykle pomaga, gdy węzeł wyjściowy zerwie połączenie (WinError 10054) albo strona wisi.
         """
         attempts = self._refresh_attempts
-        last_error = None
+        last_error, tried = None, 0
         for attempt in range(1, attempts + 1):
-            self._visit_budget()
+            try:
+                self._visit_budget()
+            except RefreshThrottled:
+                if last_error is None:
+                    raise
+                break                       # kolejna próba dopiero po przerwie - zgłoś błąd ostatniej wizyty
+            tried = attempt
             try:
                 return await asyncio.wait_for(fetch_fresh_tokens(self._proxy_url, self._browser_wait_ms,
                                                                  meter=self.traffic,
@@ -310,7 +326,7 @@ class VintedSession:
                                 attempt, attempts, reason, self._refresh_retry_delay)
                     await asyncio.sleep(self._refresh_retry_delay)
         reason = (str(last_error).splitlines() or [""])[0] or type(last_error).__name__
-        raise SessionExpired(f"Odświeżenie sesji nie powiodło się po {attempts} próbach: {reason}") from last_error
+        raise SessionExpired(f"Odświeżenie sesji nie powiodło się po {tried} próbach: {reason}") from last_error
 
     async def get_json(self, url, params=None, referer=None, extra_headers=None):
         """GET z automatycznym odświeżeniem sesji przy 401/403 (jedna ponowna próba)."""

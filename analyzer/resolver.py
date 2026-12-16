@@ -273,6 +273,11 @@ async def _run(cfg, session, conn, rows, tag, sleep=asyncio.sleep, verbose=True,
                             wait // 60, limited)
                 await _pause(wait, "429 - czekam", sleep, progress, state)
             except Exception as exc:  # sieć / proxy - ta oferta poczeka do następnego razu
+                wait = getattr(exc, "wait", None)          # sniper.session.RefreshThrottled - bezpiecznik wizyt
+                if wait:
+                    log.info("[%s] %s - czekam %.0f s.", tag, exc, wait)
+                    await _pause(wait, "ochrona transferu - czekam", sleep, progress, state)
+                    continue
                 log.warning("[%s] %s: błąd %r", tag, row["id"], exc)
                 counts["błąd"] = counts.get("błąd", 0) + 1
                 break

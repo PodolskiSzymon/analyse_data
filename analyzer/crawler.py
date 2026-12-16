@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from sniper.session import RateLimited, SessionExpired
+from sniper.session import RateLimited, RefreshThrottled, SessionExpired
 
 from . import db
 from .catalog import fetch_page
@@ -138,6 +138,11 @@ class Crawler:
                 pause = 60.0 * attempt
                 log.warning("[CRAWL] 429 (za szybko) - przerwa %.0f s.", pause)
                 await self.sleep(pause)
+                continue
+            except RefreshThrottled as exc:
+                # Bezpiecznik wizyt przeglądarki - czekamy, bez liczenia błędu (16.12).
+                log.info("[CRAWL] %s - czekam %.0f s.", exc, exc.wait)
+                await self.sleep(exc.wait)
                 continue
             except (httpx.HTTPError, SessionExpired, ValueError, OSError) as exc:
                 self._bump(run_id, requests=1, errors=1, bytes=self._traffic_bytes() - before)
