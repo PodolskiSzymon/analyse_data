@@ -174,6 +174,9 @@ def kill_only(pid):
             pass
 
 
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)    # Windows: proces bez okna konsoli
+
+
 def _pid_file(program):
     return program.log_path.with_suffix(".pid")
 
@@ -192,7 +195,9 @@ def spawn(program):
     out = open(program.log_path, "a", encoding="utf-8", errors="replace")
     out.write(f"\n===== start {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n")
     out.flush()
-    flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+    # 20.12: bez okna konsoli - pilot po aktualizacji działa bez konsoli (DETACHED_PROCESS), więc Windows dawał
+    # każdemu programowi nowe, puste okno (wyjście i tak idzie do pliku logu), a zamknięcie okna zabijało program.
+    flags = (subprocess.CREATE_NEW_PROCESS_GROUP | NO_WINDOW) if os.name == "nt" else 0
     drop = program.extra.get("drop_env") or ()
     env = {k: v for k, v in os.environ.items() if k not in drop}        # Sniper czyta własny .env
     env.update(PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
@@ -397,7 +402,7 @@ def spawn_auto(cfg):
     out = open(logs / "auto.log", "a", encoding="utf-8", errors="replace")
     out.write(f"\n===== auto --force po aktualizacji {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n")
     out.flush()
-    flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+    flags = (subprocess.CREATE_NEW_PROCESS_GROUP | NO_WINDOW) if os.name == "nt" else 0
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
     return subprocess.Popen([sys.executable, "-m", "analyzer", "auto", "--force"], cwd=str(ROOT), stdout=out,
                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=flags, env=env)
