@@ -268,6 +268,8 @@ nie okazja, inaczej ≤ 7), PL +1 → `evaluations.jsonl/.csv` (`stage` 1/2 / 2/
 
 ## 6. Czekamy od użytkownika (sprawdź, co przyszło; nie ponaglaj)
 
+* **20.12 – szczegóły ofert zablokowane**: `www.vinted.pl/api/v2/items/{id}/details/sidebar` daje 403 `{"code":106,"message_code":"access_denied"}` nawet w zalogowanej przeglądarce (od ~11-12.12; w logach 1705 „Brak detali”). Strona oferty `/items/{id}-{slug}` = 200, HTML Next.js z opisem; katalog `svc-catalogue/items` działa (`item_box.first_line` = model, `second_line` = stan, `price.pricing.seller_order_price` = waluta sprzedawcy), szafa `/api/v2/wardrobe/...` działa (bez opisu). Sniper (unreachable_sniper, 20.12): bez szczegółów ocenia z katalogu - w opisie dla AI model i stan z `item_box`, sprzedawca z zagranicy (waluta ≠ PLN) = wysyłka `SNIPER_SHIPPING_FALLBACK_FOREIGN_PLN` (40 zł) i kraj z waluty. **Czekamy na**: rozmiar dokumentu HTML oferty (F12 → Network → F5, pierwszy wiersz), `oferta.html` aktywnej i sprzedanej oferty na Dysku (→ parser HTML zamiast sidebar, także resolver sprzedaży w analizatorze), dokładny Request URL szafy.
+
 * **13.12 – transfer Evomi**: ~20 GB zjedzone w ~2 doby (7,3 GB 11.12, 10,7 GB 12.12), potem 402 Payment Required. Czekamy na wynik `transfer` z pilota (albo `python narzedzia\transfer.py --dni 4`) – który program / rodzaj ruchu (podejrzenie: wizyty przeglądarki ~9 MB przy odświeżaniu sesji, szybkie skanowanie co 3 s). Pilot sprzed 13.12 trzeba raz zrestartować, żeby znał `transfer` i sam się restartował po `aktualizuj`.
 
 0000000000000. (20.11) **Specyfikacja laptopów + PC + baza modeli.** (1) Kopia 07.11: 76% laptopów bez klucza do median
